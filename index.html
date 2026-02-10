@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Quantum Nebula: Time Independent</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; touch-action: none; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; cursor: none; }
+        #hud { position: absolute; top: 20px; left: 0; width: 100%; display: flex; justify-content: space-around; pointer-events: none; z-index: 100; }
+        .stat { text-align: center; text-shadow: 0 0 10px rgba(0,242,255,0.8); }
+        .val { font-size: 24px; font-weight: bold; color: #fff; font-family: monospace; }
+        .label { font-size: 10px; color: #00f2ff; text-transform: uppercase; }
+        #game-over { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; display: none; z-index: 200; background: rgba(0,0,0,0.9); padding: 40px; border: 2px solid #ff0055; box-shadow: 0 0 30px #ff0055; color: #fff; }
+        button { background: transparent; border: 1px solid #fff; color: #fff; padding: 10px 20px; cursor: pointer; margin-top: 20px; text-transform: uppercase; }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div class="stat"><div class="label">Punteggio</div><div id="score" class="val">0</div></div>
+        <div class="stat"><div class="label">Stabilità Nucleo</div><div id="hp" class="val" style="color: #ff0055;">100%</div></div>
+    </div>
+
+    <div id="game-over">
+        <h1>SINGOLARITÀ COLLASSATA</h1>
+        <p id="final-score"></p>
+        <button onclick="location.reload()">Riavvia Sistema</button>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const hpEl = document.getElementById('hp');
+    const goEl = document.getElementById('game-over');
+
+    let particles = [];
+    let entities = [];
+    let score = 0, health = 100, gameActive = true;
+    let particleSpeedMult = 1; 
+    let dpr = window.devicePixelRatio || 1;
+    
+    // --- VARIABILI PER IL DELTA TIME ---
+    let lastTime = performance.now();
+    let deltaTime = 0;
+
+    const player = { x: 0, y: 0, targetX: 0, size: 30 };
+
+    function resize() {
+        canvas.width = window.innerWidth * dpr;
+        canvas.height = window.innerHeight * dpr;
+        ctx.scale(dpr, dpr);
+        player.y = window.innerHeight * 0.85;
+        player.targetX = window.innerWidth / 2;
+        player.x = window.innerWidth / 2;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    window.addEventListener('deviceorientation', (e) => {
+        if (e.gamma !== null) {
+            const sensitivity = 0.8; 
+            let tilt = e.gamma * sensitivity;
+            let newTarget = (window.innerWidth / 2) + (tilt * (window.innerWidth / 45));
+            player.targetX = Math.max(20, Math.min(window.innerWidth - 20, newTarget));
+        }
+    });
+
+    window.addEventListener('touchmove', (e) => { 
+        e.preventDefault(); 
+        player.targetX = e.touches[0].clientX; 
+    }, {passive:false});
+
+    class Particle {
+        constructor() {
+            this.init();
+            this.x = Math.random() * window.innerWidth;
+            this.y = Math.random() * window.innerHeight;
+            this.vx = 0; this.vy = 0;
+        }
+        init() {
+            const r = Math.random();
+            if (r > 0.6) { this.type = 'sec'; this.color = "0, 242, 255"; this.m = 2; }
+            else if (r > 0.3) { this.type = 'min'; this.color = "180, 0, 255"; this.m = 3; }
+            else { this.type = 'hour'; this.color = "255, 255, 255"; this.m = 4; }
+            this.angle = Math.random() * Math.PI * 2;
+            this.distOff = (Math.random() - 0.5) * 40;
+            this.baseSize = Math.random() * 1.5 + 0.5;
+        }
+        update(targets, breath, dt) {
+            const t = targets[this.type];
+            const radius = (t.r + this.distOff) * breath;
+            const tx = window.innerWidth / 2 + Math.cos(this.angle) * radius;
+            const ty = window.innerHeight / 2 + Math.sin(this.angle) * radius * 0.6;
+
+            const dx = tx - this.x;
+            const dy = ty - this.y;
+            const d = Math.sqrt(dx*dx + dy*dy);
+            
+            // Applichiamo dt per rendere il movimento fluido e costante
+            this.vx += (dx / (d+1)) * (0.012 * particleSpeedMult) * dt;
+            this.vy += (dy / (d+1)) * (0.012 * particleSpeedMult) * dt;
+            this.x += this.vx * dt * 0.06;
+            this.y += this.vy * dt * 0.06;
+            this.vx *= Math.pow(0.9, dt / 16);
+            this.vy *= Math.pow(0.9, dt / 16);
+            this.angle += (0.0003 + (this.m * 0.00006)) * particleSpeedMult * dt;
+        }
+        draw() {
+            ctx.fillStyle = `rgba(${this.color}, ${0.4 + (particleSpeedMult * 0.1)})`;
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.baseSize, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
+    class Entity {
+        constructor(type) {
+            this.type = type;
+            this.x = Math.random() * (window.innerWidth - 40) + 20;
+            this.y = -50;
+            this.size = type === 'enemy' ? 25 + Math.random()*15 : 20;
+            // Velocità base ora scalata per millisecondi
+            this.speed = (0.12 + (score / 1500)) * (type === 'bonus' ? 1.2 : 1);
+        }
+        update(dt) {
+            this.y += this.speed * dt;
+            const dist = Math.hypot(this.x - player.x, this.y - player.y);
+            if (dist < 30) {
+                if (this.type === 'enemy') {
+                    health -= 34;
+                    shake();
+                } else {
+                    score += 10;
+                    particleSpeedMult += 0.5;
+                    flashEffect();
+                }
+                this.y = window.innerHeight + 999;
+                updateUI();
+            }
+        }
+        draw() {
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = this.type === 'enemy' ? "#ff0055" : "#00ff88";
+            ctx.fillStyle = ctx.shadowColor;
+            if (this.type === 'enemy') {
+                ctx.fillRect(this.x - this.size/2, this.y - this.size/2, this.size, this.size);
+            } else {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(Date.now() * 0.01);
+                ctx.fillRect(-this.size/2, -this.size/2, this.size, this.size);
+                ctx.restore();
+            }
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    for (let i = 0; i < 800; i++) particles.push(new Particle());
+
+    function spawn() {
+        if (!gameActive) return;
+        const type = Math.random() > 0.85 ? 'bonus' : 'enemy';
+        entities.push(new Entity(type));
+        setTimeout(spawn, Math.max(200, 1000 - score * 8));
+    }
+
+    function updateUI() {
+        hpEl.innerText = Math.max(0, Math.ceil(health)) + "%";
+        scoreEl.innerText = score;
+        if (health <= 0 && gameActive) {
+            gameActive = false;
+            document.getElementById('final-score').innerText = "Punteggio Finale: " + score;
+            goEl.style.display = 'block';
+        }
+    }
+
+    function shake() {
+        canvas.style.filter = "invert(1)";
+        setTimeout(() => canvas.style.filter = "none", 50);
+        canvas.style.transform = `translate(${Math.random()*15-7}px, ${Math.random()*15-7}px)`;
+        setTimeout(() => canvas.style.transform = 'translate(0,0)', 100);
+    }
+
+    function flashEffect() {
+        const overlay = document.createElement('div');
+        overlay.style.cssText = "position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(0,255,136,0.2);pointer-events:none;z-index:50";
+        document.body.appendChild(overlay);
+        setTimeout(() => overlay.remove(), 100);
+    }
+
+    function animate(currentTime) {
+        // Calcolo del Delta Time
+        deltaTime = currentTime - lastTime;
+        lastTime = currentTime;
+
+        // Limite al deltaTime per evitare salti enormi se si cambia tab
+        if (deltaTime > 100) deltaTime = 16; 
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
+        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+        const now = new Date();
+        const breath = 1 + Math.sin(currentTime * 0.002) * 0.05;
+        const vMin = Math.min(window.innerWidth, window.innerHeight);
+        const targets = {
+            sec: { r: vMin * 0.45, a: now.getSeconds() },
+            min: { r: vMin * 0.35, a: now.getMinutes() },
+            hour: { r: vMin * 0.25, a: now.getHours() }
+        };
+
+        particles.forEach(p => {
+            p.update(targets, breath, deltaTime);
+            p.draw();
+        });
+
+        if (gameActive) {
+            // Lerp indipendente dal frame rate
+            const lerpFactor = 1 - Math.pow(0.001, deltaTime / 1000);
+            player.x += (player.targetX - player.x) * lerpFactor;
+            
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            ctx.shadowBlur = 20 + (particleSpeedMult * 2);
+            ctx.shadowColor = "#00f2ff";
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(0, -25); ctx.lineTo(-20, 15); ctx.lineTo(20, 15); ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+
+            for (let i = entities.length - 1; i >= 0; i--) {
+                entities[i].update(deltaTime);
+                entities[i].draw();
+                if (entities[i].y > window.innerHeight + 50) {
+                    if(entities[i].type === 'enemy') score++;
+                    updateUI();
+                    entities.splice(i, 1);
+                }
+            }
+        }
+        requestAnimationFrame(animate);
+    }
+
+    spawn();
+    requestAnimationFrame(animate);
+</script>
+</body>
+</html>
